@@ -3,8 +3,8 @@
 // @namespace   bro3_beyond_lite
 // @include		https://*.3gokushi.jp/*
 // @include		http://*.3gokushi.jp/*
-// @description ブラウザ三国志のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261206-v1.1.0
-// @version     261206-v1.1.0
+// @description ブラウザ三国志のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261226-v1.1.2
+// @version     261226-v1.1.2
 // @updateURL   none
 // @downloadURL none
 
@@ -22,8 +22,8 @@
 // ブラウザ三国志beyondリメイク by Craford 氏 with RAPT
 // 原版の著作権・ライセンスを変更するものではありません。
 
-// 最終更新: 261206-v1.1.0
-// 本家1.09.55の追加・修正を統合。SLのみ・手数料・出兵・スキル発動・メニューを更新。
+// 最終更新: 261226-v1.1.2
+// スマホの内政・配置・警護ボタンを局所拡大。12/24のUI変更への対応も引き継ぎ。
 
 if (location.hostname.indexOf("info.3gokushi.jp") >= 0) {
 	return;
@@ -453,6 +453,43 @@ function addGlobalStyles() {
 			white-space: nowrap; \
 		} \
 	";
+
+	// タッチ端末の追加操作欄だけを拡大し、カードや画面全体の幅は変えない。
+	css += `
+		@media (any-pointer: coarse) {
+			#cardFileList .beyond-deck-actions {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				gap: 3px;
+				width: 100%;
+				max-width: 100%;
+				box-sizing: border-box;
+			}
+			#cardFileList .beyond-deck-actions > input.beyond-deck-action {
+				flex: 1 1 0;
+				min-width: 0;
+				min-height: 40px;
+				height: auto;
+				margin: 0;
+				padding: 4px 2px;
+				box-sizing: border-box;
+				font-size: 16px !important;
+				line-height: 1.3;
+				touch-action: manipulation;
+			}
+			#cardFileList .beyond-deck-actions > .beyond-deck-village {
+				flex: 0 1 100%;
+				min-width: 0;
+				margin-left: 0 !important;
+			}
+			#cardFileList .beyond-deck-actions > .beyond-deck-village > select {
+				width: 100%;
+				max-width: 100%;
+				box-sizing: border-box;
+			}
+		}
+	`;
 
 	GM_addStyle(css);
 }
@@ -6017,7 +6054,7 @@ function deck_resttime_checker() {
 								continue;
 							}
 
-							var isset = q$("div[class^='left'] div[class='set']", cards.eq(i));
+							var isset = q$("div[class^='left'] div[class='set'], div[class^='left'] div.set.js-deck-set-popup-btn", cards.eq(i));
 							if (isset.length == 0) {
 								continue;
 							}
@@ -6665,7 +6702,7 @@ function multipleDeckSet() {
 						var cards = q$("#cardFileList div[class='cardStatusDetail label-setting-mode']", resp);
 						if (cards.length > 0) {
 							for (var i = 0; i < cards.length; i++) {
-								var isset = q$("div[class^='left'] div[class='set']", cards.eq(i));
+								var isset = q$("div[class^='left'] div[class='set'], div[class^='left'] div.set.js-deck-set-popup-btn", cards.eq(i));
 								if (isset.length == 0) {
 									continue;
 								}
@@ -7278,7 +7315,7 @@ function addSkillViewOnSmallCardDeck(is_draw_passive, is_draw_use_link, is_draw_
 			var skillTexts = q$("div[id='cardWindow_" + match[1] + "'] ul[class^='back_skill'] div", cards.eq(i));
 
 			var is_active = false;
-			if (elems_l.children("div[class='set']").length == 1) {
+			if (elems_l.children("div[class='set'], div.set.js-deck-set-popup-btn").length == 1) {
 				is_active = true;
 			}
 
@@ -7504,22 +7541,22 @@ function addSkillViewOnSmallCardDeck(is_draw_passive, is_draw_use_link, is_draw_
 				var el = cards.eq(i).children("div[class='otherDetail clearfix']");
 				if (is_active == true) {
 					el.before(
-						"<div>" +
-							"<input type='button' id='deck_domestic_" + i + "' style='font-size: 10px;' value='内政'></input>" +
-							"<input type='button' id='deck_set_" + i + "' style='font-size: 10px;' value='配置'></input>" +
-							"<input type='button' id='deck_defense_" + i + "' style='font-size: 10px;' value='警護'></input>" +
-							"<span style='margin-left: 1px; font-size: 12px;'>" +
+						"<div class='beyond-deck-actions'>" +
+							"<input type='button' class='beyond-deck-action' id='deck_domestic_" + i + "' style='font-size: 10px;' value='内政'></input>" +
+							"<input type='button' class='beyond-deck-action' id='deck_set_" + i + "' style='font-size: 10px;' value='配置'></input>" +
+							"<input type='button' class='beyond-deck-action' id='deck_defense_" + i + "' style='font-size: 10px;' value='警護'></input>" +
+							"<span class='beyond-deck-village' style='margin-left: 1px; font-size: 12px;'>" +
 								selects.prop('outerHTML') +
 							"</span>" +
 						"</div>"
 					);
 				} else {
 					el.before(
-						"<div>" +
-							"<input type='button' style='font-size: 10px;' value='内政' disabled></input>" +
-							"<input type='button' style='font-size: 10px;' value='配置' disabled></input>" +
-							"<input type='button' style='font-size: 10px;' value='警護' disabled></input>" +
-							"<span style='margin-left: 1px; font-size: 12px;'>" +
+						"<div class='beyond-deck-actions'>" +
+							"<input type='button' class='beyond-deck-action' style='font-size: 10px;' value='内政' disabled></input>" +
+							"<input type='button' class='beyond-deck-action' style='font-size: 10px;' value='配置' disabled></input>" +
+							"<input type='button' class='beyond-deck-action' style='font-size: 10px;' value='警護' disabled></input>" +
+							"<span class='beyond-deck-village' style='margin-left: 1px; font-size: 12px;'>" +
 								selects.prop('outerHTML') +
 							"</span>" +
 						"</div>"
