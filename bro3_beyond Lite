@@ -3,8 +3,8 @@
 // @namespace   bro3_beyond_lite
 // @include		https://*.3gokushi.jp/*
 // @include		http://*.3gokushi.jp/*
-// @description ブラウザ三国志のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261226-v1.1.7
-// @version     261226-v1.1.7
+// @description ブラウザ三国志のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261226-v1.1.9
+// @version     261226-v1.1.9
 // @updateURL   none
 // @downloadURL none
 
@@ -22,8 +22,8 @@
 // ブラウザ三国志beyondリメイク by Craford 氏 with RAPT
 // 原版の著作権・ライセンスを変更するものではありません。
 
-// 最終更新: 261226-v1.1.7
-// すべて表示の内政官一括解除ボタンと件数を、黄色いデッキ欄の中央へ移動。処理・設定は維持。
+// 最終更新: 261226-v1.1.9
+// 援軍撤退ボタンの未表示を修正。すべて表示の村リンクと、通常表示の援軍中[座標]を正しく認識。
 
 if (location.hostname.indexOf("info.3gokushi.jp") >= 0) {
 	return;
@@ -6947,6 +6947,7 @@ function pumpBeyondDismissQueue() {
 	}
 	try {
 		if (entry.kind === 'domestic') { executeBeyondDomesticDismiss(entry, finish); }
+		else if (entry.kind === 'reinforcement') { executeBeyondReinforcementReturn(entry, finish); }
 		else { executeBeyondDeckDismiss(entry, finish); }
 	} catch (error) { finish(false, '処理失敗・更新して確認'); }
 }
@@ -7121,122 +7122,98 @@ function addDropDomesticDeckCard() {
 
 
 function addReturnDeckCard() {
-	if (q$("#cardListDeck").length === 0) {
-		return;
-	}
-
-	var deckbase = q$(".deck_tab:eq(0) form[class='clearfix']");
-	var deckcards = deckbase.children("div[class^='cardColmn']");
-	for (var i = 0; i < deckcards.length; i++) {
-		var base = q$("div[class='clearfix']", deckcards.eq(i));
-		var html = base.html();
-
-		var cb = q$('div input.deck-operation-checkbox', base);
-
-		var cardId = cb.attr('value');
-
-		var vId = cb.attr('data-village-id');
-
-		if (html.indexOf("援軍中") < 0) {
-			continue;
-		} else {
-			q$("dd[class='btm_none']", base).css('color', 'green');
+	if (q$('#cardListDeck').length === 0) { return; }
+	q$("#cardListDeck .deck_tab div[class^='cardColmn'], #cardListDeck .deck-all-card").each(function() {
+		var card = q$(this);
+		if (q$('.beyond-reinforcement-return', card).length) { return; }
+		var status = q$("dd.btm_none, .state > a, a[href*='unit_status.php']", card).filter(function() {
+			return /^援軍中(?:$|[（(:：\s]|\[)/.test(q$(this).text().trim());
+		});
+		if (status.length === 0) { return; }
+		var checkbox = q$('input.deck-operation-checkbox', card).first();
+		var cardId = String(checkbox.val() || '');
+		var villageId = String(checkbox.attr('data-village-id') || '');
+		if (!/^\d+$/.test(cardId) || !/^\d+$/.test(villageId)) { return; }
+		status.css('color', 'green');
+		var button = q$("<span class='btn_deck_set_s beyond-reinforcement-return' style='font-weight:bold;vertical-align:middle;height:33px;'><input type='button' value='援軍を撤退'></span>")
+			.attr({'id':'return_cardid_' + cardId, 'data-cardid':cardId, 'data-vid':villageId});
+		var isAllCard = card.hasClass('deck-all-card');
+		var target = isAllCard ? checkbox.siblings('img').first() : q$('img.btn_deck_set_s, img.btn_deck_set', card).first();
+		if (isAllCard) {
+			button.css({display:'inline-block',height:'auto','vertical-align':'middle'});
+			button.children('input').css({height:'20px',width:'65px',padding:'0','font-size':'10px'});
 		}
-
-		q$("img.btn_deck_set_s", base).replaceWith(
-			`<span class='btn_deck_set_s' id='return_cardid_${cardId}' style='font-weight: bold; vertical-align: middle; height: 33px;' data-cardid='${cardId}' data-vid='${vId}'>` +
-				"<input value='援軍を撤退' type='button'></input>" +
-			"</span>"
-		);
-		q$("img.btn_deck_set", base).replaceWith(
-			`<span class='btn_deck_set' id='return_cardid_${cardId}' style='font-weight: bold; vertical-align: middle; height: 33px;' data-cardid='${cardId}' data-vid='${vId}'>` +
-				"<input value='援軍を撤退' type='button'></input>" +
-			"</span>"
-		);
-
-		q$("#return_cardid_" + cardId).on('click',
-			function() {
-				if (g_event_process === true) {
-					alert("他の拠点操作中です");
-					return;
-				}
-				g_event_process = true;
-
-				q$(this).off();
-
-				returnCard(q$(this), function(result){
-					g_event_process = false;
-				});
-			}
-		);
-	}
-}
-
-function returnCard(element, callback){
-	var cardId = q$(element).attr('data-cardid');
-	var vId = q$(element).attr('data-vid');
-
-	element.css('background-color', 'pink').html("拠点変更中");
-	q$.ajax({
-		url: `${BASE_URL}/village_change.php?village_id=${vId}&from=menu&page=${BASE_URL}/facility/unit_status.php?type=help_wait`,
-		type: 'GET',
-		datatype: 'html',
-		cache: false
-	})
-	.done(function(res){
-		var resp = q$("<div>").append(res);
-
-		var link = null;
-
-		var list = q$('#rotate_gui2 table.commonTables[summary="援軍先待機"] tbody:first tr', resp);
-		for (var i = 0; i < list.length - 3; i += 3) {
-			var wait = list.eq(i * 3 + 1);
-			var card = list.eq(i * 3 + 2);
-
-			var button = q$('th input[value="撤退させる"]', wait);
-			if (!button) {
-				continue;
-			}
-			var action = button.attr('onclick');
-			if (!action) {
-				continue;
-			}
-
-			var m = q$('td a', card).attr('href').match(/cardWindow_(\d+)/);
-			if (!m || m.length <= 1 || m[1] != cardId) {
-				continue;
-			}
-
-			if (action.match(/unit_status.php/) && action.match(/back=\d+/)) {
-				link = action.replace("loadPage('", "").replace("')", "");
-				if (!link) {
-					break;
-				}
-			}
+		if (target.length) { target.replaceWith(button); }
+		else {
+			var operationArea = isAllCard ? checkbox.parent() : q$('div.clearfix', card).first();
+			(operationArea.length ? operationArea : card).append(button);
 		}
-		if (!link) {
-			callback(false);
-			return;
-		}
-
-		element.css('background-color', 'pink').html("撤退処理中");
-
-		q$.ajax({
-			url: `${BASE_URL}${link}`,
-			type: 'GET',
-			datatype: 'html',
-			cache: false
-		})
-		.done(function(){
-			element.css('background-color', 'pink').html("処理完了");
-			callback(true);
-		})
-		.fail(function(){
-			element.css('background-color', 'pink').html("エラー");
-			callback(false);
+		button.on('click', function(event) {
+			event.preventDefault(); event.stopPropagation();
+			var controls = q$(".beyond-reinforcement-return[data-cardid='" + cardId + "']");
+			enqueueBeyondDismiss({key:'reinforcement:' + cardId,kind:'reinforcement',cardId:cardId,villageId:villageId}, controls);
 		});
 	});
 }
+
+function executeBeyondReinforcementReturn(entry, finish) {
+	setBeyondDismissMessage(entry, '撤退先を確認中', false);
+	returnCard(entry.controls, function(success) {
+		finish(success, success ? '撤退受付完了' : '撤退未確認・更新して確認');
+	});
+}
+
+function findBeyondReinforcementReturnLink(response, cardId) {
+	var page = parseBeyondDismissResponse(response);
+	var rows = q$('#rotate_gui2 table.commonTables[summary="援軍先待機"] > tbody', page).first().children('tr');
+	var links = [];
+	rows.each(function() {
+		var row = q$(this);
+		var matchingCard = q$('td a[href*="cardWindow_"]', row).filter(function() {
+			var match = (q$(this).attr('href') || '').match(/cardWindow_(\d+)(?:\D|$)/);
+			return match && match[1] === cardId;
+		});
+		if (!matchingCard.length) { return; }
+		// 従来の表は操作行の直後がカード行。対象カードの直前だけを参照する。
+		var button = q$('th input[value="撤退させる"]', row.prev('tr'));
+		if (button.length !== 1) { return; }
+		var action = (button.attr('onclick') || '').match(/^\s*(?:return\s+)?loadPage\(\s*(['"])(.*?)\1\s*\)\s*;?\s*$/);
+		if (!action) { return; }
+		var url = new URL(action[2], BASE_URL + '/facility/unit_status.php');
+		if (url.origin !== new URL(BASE_URL).origin || url.pathname !== '/facility/unit_status.php' || !/^\d+$/.test(url.searchParams.get('back') || '')) { return; }
+		if (q$.inArray(url.href, links) < 0) { links.push(url.href); }
+	});
+	return links.length === 1 ? links[0] : null;
+}
+
+function returnCard(element, callback) {
+	var cardId = String(element.attr('data-cardid') || '');
+	var villageId = String(element.attr('data-vid') || '');
+	var completed = false;
+	function finish(success, message) {
+		if (completed) { return; }
+		completed = true;
+		element.css('background-color','pink').text(message);
+		callback(success);
+	}
+	if (!/^\d+$/.test(cardId) || !/^\d+$/.test(villageId)) { finish(false, '援軍情報を確認できません'); return; }
+	var waitPath = '/facility/unit_status.php?type=help_wait';
+	var entry = {controls:element};
+	function failure() { finish(false, '撤退未確認・更新して確認'); }
+	requestBeyondDismiss(entry, '拠点変更中', {
+		url: BASE_URL + '/village_change.php?village_id=' + villageId + '&from=menu&page=' + encodeURIComponent(waitPath), type:'GET'
+	}, function(response) {
+		var link = findBeyondReinforcementReturnLink(response, cardId);
+		if (!link) { failure(); return; }
+		requestBeyondDismiss(entry, '撤退処理中', {url:link,type:'GET'}, function(result) {
+			var page = parseBeyondDismissResponse(result);
+			if (q$('#container', page).length === 0 || findBeyondReinforcementReturnLink(result,cardId)) { failure(); return; }
+			// 到着・ファイル解除とは区別し、撤退の受付完了を示す。
+			finish(true, '撤退受付完了');
+		}, failure);
+	}, failure);
+}
+
 
 function decideVillageForHeal(villages, mainVacantCost, subVacantCost) {
 	var useSkillVillageId = 0;		// 回復系スキル発動拠点ID
