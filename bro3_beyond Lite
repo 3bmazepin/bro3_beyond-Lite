@@ -3,8 +3,8 @@
 // @namespace   bro3_beyond_lite
 // @include		https://*.3gokushi.jp/*
 // @include		http://*.3gokushi.jp/*
-// @description ブラウザ三国志のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261226-v1.1.2
-// @version     261226-v1.1.2
+// @description ブラウザ三国志のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261226-v1.1.5
+// @version     261226-v1.1.5
 // @updateURL   none
 // @downloadURL none
 
@@ -22,8 +22,8 @@
 // ブラウザ三国志beyondリメイク by Craford 氏 with RAPT
 // 原版の著作権・ライセンスを変更するものではありません。
 
-// 最終更新: 261226-v1.1.2
-// スマホの内政・配置・警護ボタンを局所拡大。12/24のUI変更への対応も引き継ぎ。
+// 最終更新: 261226-v1.1.5
+// スマホの内政・配置・警護ボタンを文字12px・左右余白0pxへ調整。高さ30px・操作処理は維持。
 
 if (location.hostname.indexOf("info.3gokushi.jp") >= 0) {
 	return;
@@ -469,12 +469,12 @@ function addGlobalStyles() {
 			#cardFileList .beyond-deck-actions > input.beyond-deck-action {
 				flex: 1 1 0;
 				min-width: 0;
-				min-height: 40px;
+				min-height: 30px;
 				height: auto;
 				margin: 0;
-				padding: 4px 2px;
+				padding: 4px 0;
 				box-sizing: border-box;
-				font-size: 16px !important;
+				font-size: 12px !important;
 				line-height: 1.3;
 				touch-action: manipulation;
 			}
