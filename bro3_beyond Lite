@@ -3,8 +3,8 @@
 // @namespace   bro3_beyond_lite
 // @include		https://*.3gokushi.jp/*
 // @include		http://*.3gokushi.jp/*
-// @description ブラウザ三国志のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261226-v1.1.5
-// @version     261226-v1.1.5
+// @description ブラウザ三国志のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261226-v1.1.7
+// @version     261226-v1.1.7
 // @updateURL   none
 // @downloadURL none
 
@@ -22,8 +22,8 @@
 // ブラウザ三国志beyondリメイク by Craford 氏 with RAPT
 // 原版の著作権・ライセンスを変更するものではありません。
 
-// 最終更新: 261226-v1.1.5
-// スマホの内政・配置・警護ボタンを文字12px・左右余白0pxへ調整。高さ30px・操作処理は維持。
+// 最終更新: 261226-v1.1.7
+// すべて表示の内政官一括解除ボタンと件数を、黄色いデッキ欄の中央へ移動。処理・設定は維持。
 
 if (location.hostname.indexOf("info.3gokushi.jp") >= 0) {
 	return;
@@ -212,6 +212,7 @@ var g_beyond_options;
 var g_history_mode;
 
 var g_event_process = false;
+var g_beyondDismissState = {queue: [], entries: {}, running: false, scheduled: false, reloadRequested: false};
 
 var g_res_timer = null;
 
@@ -6828,296 +6829,296 @@ function multipleDeckSet() {
 	}
 }
 
-// DECK_15: preserve the compact all-view button, bypass its confirmation handler.
+function positionBeyondDismissPanel(panel) {
+	var deck = q$('#cardListDeck');
+	var header = q$('.deck_all_tab > .number.cost', deck).filter(':visible').first();
+	if (header.length) {
+		if (panel.parent()[0] === header[0]) { return; }
+		// すべて表示では、黄色い欄の左右の既存ボタンの間に収める。
+		panel.css({margin:'0 4px',flex:'1 1 0','min-width':'0','align-self':'center',
+			'flex-direction':'column','align-items':'center',gap:'2px'});
+		panel.children('input').css({'max-width':'100%','box-sizing':'border-box'});
+		panel.children('#beyond-dismiss-status').css({'font-size':'10px','max-width':'100%','text-align':'center'});
+		var operations = header.children('[id="all_deck_operation"]').first();
+		if (operations.length) { panel.insertBefore(operations); }
+		else { header.append(panel); }
+	} else if (panel.parent()[0] !== deck.parent()[0]) {
+		// 本拠地・拠点の表示ではコスト表示を圧迫しない従来位置を使う。
+		panel.css({margin:'4px 0',flex:'','min-width':'','align-self':'',
+			'flex-direction':'row','align-items':'center',gap:'6px'});
+		panel.children('#beyond-dismiss-status').css({'font-size':'12px','text-align':''});
+		panel.insertBefore(deck);
+	}
+}
+
+function ensureBeyondDismissPanel() {
+	if (q$('#beyond-dismiss-panel').length === 0) {
+		var panel = q$(
+			"<div id='beyond-dismiss-panel' style='margin:4px 0;display:flex;flex-wrap:wrap;align-items:center;gap:6px;'>" +
+				"<span id='beyond-dismiss-status' role='status' style='font-size:12px;'></span>" +
+			"</div>"
+		).insertBefore(q$('#cardListDeck'));
+		positionBeyondDismissPanel(panel);
+		if (typeof MutationObserver !== 'undefined') {
+			g_beyondDismissState.panelObserver = new MutationObserver(function() { positionBeyondDismissPanel(panel); });
+			g_beyondDismissState.panelObserver.observe(q$('#cardListDeck')[0], {
+				attributes:true, attributeFilter:['style','class'], subtree:true
+			});
+		}
+	}
+}
+
+function updateBeyondDismissStatus() {
+	var counts = {queued: 0, running: 0, success: 0, failed: 0};
+	q$.each(g_beyondDismissState.entries, function() { counts[this.status]++; });
+	q$('#beyond-dismiss-status').text(
+		'処理中 ' + counts.running + '件 / 待ち ' + counts.queued + '件 / 完了 ' + counts.success + '件 / 要確認 ' + counts.failed + '件'
+	);
+}
+
+function setBeyondDismissMessage(entry, message, finished) {
+	entry.message = message;
+	entry.controls.each(function() {
+		var control = q$(this).off('click').empty().text(message);
+		if (finished) {
+			q$("<input type='button' value='更新' style='font-size:10px;padding:0;'>")
+				.appendTo(control).on('click', function(event) {
+					event.stopPropagation();
+					// 待ち行列が残る間は、更新で予約が失われないようにする。
+					if (g_beyondDismissState.running || g_beyondDismissState.queue.length) { return; }
+					location.reload();
+				});
+		}
+	});
+}
+
+function enqueueBeyondDismiss(entry, control) {
+	ensureBeyondDismissPanel();
+	var existing = g_beyondDismissState.entries[entry.key];
+	if (existing) {
+		if (control && control.length) { existing.controls = existing.controls.add(control); }
+		if (!existing.cardId && entry.cardId) { existing.cardId = entry.cardId; }
+		setBeyondDismissMessage(existing, existing.message, existing.status === 'success' || existing.status === 'failed');
+		return false;
+	}
+	entry.controls = control || q$();
+	entry.status = 'queued';
+	g_beyondDismissState.entries[entry.key] = entry;
+	g_beyondDismissState.queue.push(entry);
+	setBeyondDismissMessage(entry, '解除待ち', false);
+	updateBeyondDismissStatus();
+	pumpBeyondDismissQueue();
+	return true;
+}
+
+function pumpBeyondDismissQueue() {
+	var state = g_beyondDismissState;
+	if (state.running || state.scheduled) { return; }
+	if (state.queue.length === 0) {
+		if (state.reloadRequested && !state.hadFailure && !g_event_process) {
+			state.reloadRequested = false;
+			location.reload();
+		}
+		return;
+	}
+	// 既存の別処理が拠点を操作している間も、クリックの予約は保持する。
+	if (g_event_process) {
+		state.scheduled = true;
+		setTimeout(function() { state.scheduled = false; pumpBeyondDismissQueue(); }, AJAX_REQUEST_INTERVAL);
+		return;
+	}
+	var entry = state.queue.shift();
+	state.running = true;
+	g_event_process = true;
+	entry.status = 'running';
+	updateBeyondDismissStatus();
+	var completed = false;
+	function finish(success, message) {
+		if (completed) { return; }
+		completed = true;
+		entry.status = success ? 'success' : 'failed';
+		if (!success) { state.hadFailure = true; }
+		setBeyondDismissMessage(entry, message, true);
+		if (success && entry.kind === 'domestic' && g_beyond_options[DECK_19]) { state.reloadRequested = true; }
+		state.running = false;
+		g_event_process = false;
+		updateBeyondDismissStatus();
+		pumpBeyondDismissQueue();
+	}
+	try {
+		if (entry.kind === 'domestic') { executeBeyondDomesticDismiss(entry, finish); }
+		else { executeBeyondDeckDismiss(entry, finish); }
+	} catch (error) { finish(false, '処理失敗・更新して確認'); }
+}
+
+function requestBeyondDismiss(entry, message, options, onSuccess, finish) {
+	setBeyondDismissMessage(entry, message, false);
+	setTimeout(function() {
+		try {
+			q$.ajax(q$.extend({dataType: 'html', cache: false, timeout: 30000}, options))
+				.done(function(response) {
+					try { onSuccess(response); }
+					catch (error) { finish(false, '応答確認失敗・更新して確認'); }
+				})
+				.fail(function() { finish(false, '通信失敗・更新して確認'); });
+		} catch (error) { finish(false, '通信失敗・更新して確認'); }
+	}, AJAX_REQUEST_INTERVAL);
+}
+
+function parseBeyondDismissResponse(response) {
+	// 検証用の切り離したDOMに、応答HTMLのスクリプトを実行せず読み込む。
+	return q$('<div>').append(q$.parseHTML(response, document, false));
+}
+
+function executeBeyondDeckDismiss(entry, finish) {
+	requestBeyondDismiss(entry, 'デッキ解除中', {
+		url: BASE_URL + '/card/deck.php', type: 'POST',
+		data: {ssid: getSessionId(), mode: 'unset', target_card: entry.cardId}
+	}, function(response) {
+		var deck = q$('#cardListDeck', parseBeyondDismissResponse(response));
+		if (deck.length === 0) { finish(false, '解除結果不明・更新して確認'); return; }
+		var remains = q$('input.deck-operation-checkbox', deck).filter(function() {
+			return String(q$(this).val()) === entry.cardId;
+		}).length;
+		if (remains) { finish(false, '未解除・更新して確認'); return; }
+		finish(true, '解除完了');
+	}, finish);
+}
+
+function executeBeyondDomesticDismiss(entry, finish) {
+	var domesticPath = '/card/domestic_setting.php?village_id=' + entry.villageId;
+	requestBeyondDismiss(entry, '拠点変更中', {
+		url: BASE_URL + '/village_change.php?village_id=' + entry.villageId + '&from=menu&page=' + encodeURIComponent(domesticPath),
+		type: 'GET'
+	}, function(response) {
+		var page = parseBeyondDismissResponse(response);
+		var modes = q$("input[name='mode']", page).filter(function() { return q$(this).val() === 'u_domestic'; });
+		if (modes.length !== 1) { finish(false, '内政官を特定できません・更新して確認'); return; }
+		var cardId = String(q$("input[name='id']", modes.first().parent()).val() || '');
+		if (!/^\d+$/.test(cardId) || (entry.cardId && entry.cardId !== cardId)) {
+			finish(false, '内政官が変更されています・更新して確認'); return;
+		}
+		entry.cardId = cardId;
+		requestBeyondDismiss(entry, '内政官解除中', {
+			url: BASE_URL + '/card/domestic_setting.php', type: 'GET', data: {mode: 'u_domestic', id: cardId}
+		}, function(result) {
+			var released = parseBeyondDismissResponse(result);
+			var stillDomestic = q$("input[name='mode']", released).filter(function() {
+				return q$(this).val() === 'u_domestic' && String(q$("input[name='id']", q$(this).parent()).val()) === cardId;
+			}).length;
+			if (q$('#container', released).length === 0 || stillDomestic) {
+				finish(false, '内政解除を確認できません・更新して確認'); return;
+			}
+			executeBeyondDeckDismiss(entry, finish);
+		}, finish);
+	}, finish);
+}
+
+function enqueueBeyondDeckReturn(cardId, control) {
+	if (!/^\d+$/.test(String(cardId))) { return; }
+	enqueueBeyondDismiss({key: 'card:' + cardId, kind: 'deck', cardId: String(cardId)}, control);
+}
+
+// DECK_15: 通常表示とすべて表示の両方で、クリックを取りこぼさず受け付ける。
 function addDropAllViewDeckCard() {
 	q$("[id='cardListDeck'] .deck-all-card").each(function() {
 		var card = q$(this);
-		var control = q$(".btn-deck-unset.btn-return", card).first();
+		var control = q$('.btn-deck-unset.btn-return', card).first();
 		var link = control.parent('a');
-		var card_id = q$("input.deck-operation-checkbox", card).first().val();
+		var cardId = q$('input.deck-operation-checkbox', card).first().val();
 		var match = (control.attr('onclick') || '').match(/operationExecution\('[^']*',\s*(\d+),\s*'unset'/);
-		if (!link.length || !/^\d+$/.test(card_id || '') || !match || match[1] !== card_id) {
-			return;
-		}
-		var button = q$("<span class='pointer beyond-all-deck-drop' style='display: inline-block; vertical-align: middle;'></span>");
+		if (!link.length || !/^\d+$/.test(cardId || '') || !match || match[1] !== cardId) { return; }
+		var button = q$("<span class='pointer beyond-all-deck-drop' style='display:inline-block;vertical-align:middle;'></span>");
 		button.append(control.clone().removeAttr('onclick'));
 		link.replaceWith(button);
 		button.on('click', function(event) {
-			event.preventDefault();
-			event.stopPropagation();
-			if (g_event_process) {
-				alert("他の解除処理実行中です");
-				return;
-			}
-			g_event_process = true;
-			button.off('click').text('解除中');
-			setTimeout(function() {
-				q$.ajax({
-					url: BASE_URL + '/card/deck.php',
-					type: 'POST',
-					datatype: 'html',
-					cache: false,
-					data: {ssid: getSessionId(), mode: 'unset', target_card: card_id}
-				}).done(function() {
-					g_event_process = false;
-					button.text('解除完了');
-					q$("<input type='button' value='更新' style='font-size: 10px; padding: 0;'>")
-						.appendTo(button).on('click', function() { location.reload(); });
-				}).fail(function() {
-					g_event_process = false;
-					button.text('通信失敗');
-					q$("<input type='button' value='更新' style='font-size: 10px; padding: 0;'>")
-						.appendTo(button).on('click', function() { location.reload(); });
-				});
-			}, AJAX_REQUEST_INTERVAL);
+			event.preventDefault(); event.stopPropagation();
+			enqueueBeyondDeckReturn(cardId, button);
 		});
 	});
 }
 
 function addDropDeckCard() {
-	if (q$("#cardListDeck").length === 0) {
-		return;
-	}
-
+	if (q$('#cardListDeck').length === 0) { return; }
 	addDropAllViewDeckCard();
+	q$(".deck_tab div[class^='cardColmn']").each(function() {
+		var base = q$("div[class='clearfix']", this);
+		var link = base.children('a');
+		var match = (link.html() || '').match(/operationExecution\([^,]+,\s*(\d+)\s*,\s*['"]unset['"]/);
+		if (!link.length || !match || !/^\d+$/.test(match[1])) { return; }
+		var cardId = match[1];
+		link.children('img').removeAttr('onclick');
+		var button = q$("<span class='pointer' id='card_" + cardId + "'></span>").html(link.html());
+		link.replaceWith(button);
+		button.on('click', function(event) {
+			event.preventDefault(); event.stopPropagation();
+			enqueueBeyondDeckReturn(cardId, button);
+		});
+	});
+}
 
-	var deckcards = q$(".deck_tab div[class^='cardColmn']");
-	for (var i = 0; i < deckcards.length; i++) {
-		var base = q$("div[class='clearfix']", deckcards.eq(i));
-		var inner_a = base.children('a');
-		if (inner_a.length > 0) {
-			var img = inner_a.children('img');
-			var match = inner_a.html().match(/operationExecution\(.*,.([0-9].*),/);
-			img.attr('onclick', null);
-			if (match != null) {
-				inner_a.replaceWith("<span class='pointer' id='card_" + match[1] + "'>" + inner_a.html() + "</span>");
-				base.children('span').on(
-					'click', function() {
-						var match = q$(this).attr('id').match(/_([0-9].*)/);
-						var card_id = match[1];
+function getBeyondDomesticDismissControls(villageId) {
+	return q$(".beyond-domestic-drop[data-village-id='" + villageId + "']");
+}
 
-						var elem = q$(this);
-						elem.html(
-							"<span class='btn_deck_set_s' style='background-color: pink; font-weight: bold; vertical-align: middle; height: 33px;'>解除中</span>"
-						);
-						q$(this).off('click');
-
-						setTimeout(
-							function() {
-								var ssid = getSessionId();
-								var target_url = BASE_URL + '/card/deck.php';
-								var param = {'ssid':ssid, 'mode':'unset', 'target_card':card_id};
-
-								q$.ajax({
-									url: target_url,
-									type: 'POST',
-									datatype: 'html',
-									cache: false,
-									data: param
-								})
-								.done(function(res) {
-									elem.html(
-										"<span class='btn_deck_set_s' style='background-color: pink; font-weight: bold; vertical-align: middle; height: 33.0333px;'>解除完了</span>"
-									);
-									elem.children("span").append(
-										"<input type='button' value='更新'></input>"
-									).on('click',
-										function() {
-											location.reload();
-										}
-									);
-								});
-							}, AJAX_REQUEST_INTERVAL
-						);
-					}
-				);
-			}
-		}
-	}
+function addBeyondDomesticDismissAll() {
+	ensureBeyondDismissPanel();
+	if (q$('#beyond-domestic-drop-all').length) { return; }
+	var button = q$("<input id='beyond-domestic-drop-all' type='button' value='内政官を全てファイルに下げる' style='font-size:12px;padding:4px;'>");
+	q$('#beyond-dismiss-panel').prepend(button);
+	button.on('click', function() {
+		var villages;
+		try { villages = JSON.parse(q$('#villages').text()); }
+		catch (error) { q$('#beyond-dismiss-status').text('全拠点の内政情報を取得できません。画面を更新してください。'); return; }
+		var targets = [];
+		q$.each(villages, function() {
+			var villageId = String(this.village_id || '');
+			if (this.isset_domestic === true && /^\d+$/.test(villageId)) { targets.push(villageId); }
+		});
+		if (targets.length === 0) { q$('#beyond-dismiss-status').text('内政官が設定された拠点はありません。'); return; }
+		button.prop('disabled', true);
+		q$.each(targets, function(index, villageId) {
+			var controls = getBeyondDomesticDismissControls(villageId);
+			var cardId = String(controls.first().attr('data-card-id') || '');
+			enqueueBeyondDismiss({key: 'domestic:' + villageId, kind: 'domestic', villageId: villageId, cardId: cardId}, controls);
+		});
+	});
 }
 
 function addDropDomesticDeckCard() {
-	if (q$("#cardListDeck").length === 0) {
-		return;
-	}
-
-	// DECK_16: inspect the whole card; the action area may contain no unset image.
-	var deckcards = q$("#cardListDeck div[class^='cardColmn'], #cardListDeck .deck-all-card");
-	for (var i = 0; i < deckcards.length; i++) {
-		var card = deckcards.eq(i);
-		if (card.text().indexOf("内政セット済") < 0 || q$(".beyond-domestic-drop", card).length > 0) {
-			continue;
-		}
-
-		// Require a village link on this card; never guess the current village.
-		var links = q$("a[href*='village_change.php']", card);
-		var match = null;
-		for (var j = 0; j < links.length; j++) {
-			match = (links.eq(j).attr('href') || '').match(/village_change\.php\?village_id=(\d+)(?:&|$)/);
-			if (match) {
-				break;
-			}
-		}
-		if (!match) {
-			continue;
-		}
-
-		q$("dd.btm_none", card).css('color', 'red');
-		var button = q$(
-			"<span class='btn_deck_set_s beyond-domestic-drop' id='drop_vid_" + match[1] + "' style='font-weight: bold; vertical-align: middle; height: 37px;'>" +
-				"<input value='ファイルに下げる' type='button' style='height: 37px'></input>" +
-			"</span>"
-		);
-		// All-view cards use a spacer image beside the operation checkbox.
+	if (q$('#cardListDeck').length === 0) { return; }
+	addBeyondDomesticDismissAll();
+	q$("#cardListDeck div[class^='cardColmn'], #cardListDeck .deck-all-card").each(function() {
+		var card = q$(this);
+		if (card.text().indexOf('内政セット済') < 0 || q$('.beyond-domestic-drop', card).length) { return; }
+		var villageId = '';
+		q$("a[href*='village_change.php']", card).each(function() {
+			var match = (q$(this).attr('href') || '').match(/village_change\.php\?village_id=(\d+)(?:&|$)/);
+			if (match) { villageId = match[1]; return false; }
+		});
+		if (!villageId) { return; }
+		var cardId = String(q$('input.deck-operation-checkbox', card).first().val() || '');
+		q$('dd.btm_none', card).css('color', 'red');
+		var button = q$("<span class='btn_deck_set_s beyond-domestic-drop' id='drop_vid_" + villageId + "' style='font-weight:bold;vertical-align:middle;height:37px;'><input value='ファイルに下げる' type='button' style='height:37px'></span>")
+			.attr({'data-village-id': villageId, 'data-card-id': cardId});
 		var isAllCard = card.hasClass('deck-all-card');
-		var target = isAllCard
-			? q$("input.deck-operation-checkbox", card).first().siblings('img').first()
-			: q$("img.btn_deck_set_s, img.btn_deck_set", card).first();
+		var target = isAllCard ? q$('input.deck-operation-checkbox', card).first().siblings('img').first() : q$('img.btn_deck_set_s, img.btn_deck_set', card).first();
 		if (isAllCard) {
-			button.css({display: 'inline-block', height: 'auto', 'vertical-align': 'middle'});
-			button.children('input').css({height: '20px', width: '65px', padding: '0', 'font-size': '10px'});
+			button.css({display:'inline-block',height:'auto','vertical-align':'middle'});
+			button.children('input').css({height:'20px',width:'65px',padding:'0','font-size':'10px'});
 		}
-		if (target.length > 0) {
-			target.replaceWith(button);
-		} else {
-			// Domestic cards can lack the normal 'return to file' image entirely.
-			var base = isAllCard
-				? q$("input.deck-operation-checkbox", card).first().parent()
-				: q$("div.clearfix", card).first();
-			(base.length > 0 ? base : card).append(button);
+		if (target.length) { target.replaceWith(button); }
+		else {
+			var base = isAllCard ? q$('input.deck-operation-checkbox', card).first().parent() : q$('div.clearfix', card).first();
+			(base.length ? base : card).append(button);
 		}
-
-		button.on('click',
-			function() {
-				if (g_event_process === true) {
-					alert("他の内政官解除実行中です");
-					return;
-				}
-				g_event_process = true;
-
-				q$(this).off();
-
-				drop_domestic_step1(q$(this));
-			}
-		);
-	}
-
-	function drop_domestic_step1(element) {
-		var id = element.attr('id');
-
-		element.css('background-color', 'pink').html("拠点変更中");
-
-		var match = id.match(/drop_vid_(\d+)/);
-
-		setTimeout(
-			function() {
-				var host = BASE_URL;
-
-				var target_url = host + '/village_change.php?village_id=' + match[1] + '&from=menu&page=' + host + '/card/domestic_setting.php?village_id=' +  + match[1];
-
-				q$.ajax({
-					url: target_url,
-					type: 'GET',
-					datatype: 'html',
-					cache: false
-				})
-				.done(function(res) {
-					var resp = q$("<div>").append(res);
-					if (q$("ul[class='domesticBtnArea']", resp).length > 0) {
-						var generals = q$("ul[class='domesticBtnArea']", resp).text().replace(/[ \t\r\n]/g, "");
-						if (generals.indexOf("内政中") < 0) {
-							alert("内政武将がいないため中止します");
-
-							g_event_process = false;
-
-							element.html("処理完了");
-							return;
-						}
-					}
-
-					var modes = q$("input[name='mode']", resp);
-					var card_id = -1;
-					for (var i = 0; i < modes.length; i++) {
-						if (modes.eq(i).val() != 'u_domestic') {
-							continue;
-						}
-						card_id = q$("input[name='id']", modes.eq(i).parent()).val();
-					}
-					if (card_id === -1) {
-						alert("内政カード情報の取得に失敗しました");
-
-						g_event_process = false;
-
-						element.html("処理完了");
-						return;
-					}
-
-					drop_domestic_step2(element, card_id);
-				});
-			}, AJAX_REQUEST_INTERVAL
-		);
-	}
-
-	function drop_domestic_step2(element, card_id) {
-		element.html("内政官解除中");
-
-		setTimeout(
-			function() {
-				var ssid = getSessionId();
-				var target_url = BASE_URL + '/card/domestic_setting.php';
-				var param = {'mode':'u_domestic', 'id':card_id};
-
-				q$.ajax({
-					url: target_url,
-					type: 'GET',
-					datatype: 'html',
-					cache: false,
-					data: param
-				})
-				.done(function(res) {
-					drop_domestic_step_final(element, card_id);
-				});
-			}, AJAX_REQUEST_INTERVAL
-		);
-	}
-
-	function drop_domestic_step_final(element, card_id) {
-		element.html("デッキ解除中");
-
-		setTimeout(
-			function() {
-				var ssid = getSessionId();
-				var target_url = BASE_URL + '/card/deck.php';
-				var param = {'ssid':ssid, 'mode':'unset', 'target_card':card_id};
-
-				q$.ajax({
-					url: target_url,
-					type: 'POST',
-					datatype: 'html',
-					cache: false,
-					data: param
-				})
-				.done(function(res) {
-					g_event_process = false;
-
-					if (g_beyond_options[DECK_19]) {
-						location.reload();
-					} else {
-						element.html(
-							"<div>解除完了<input type='button' value='更新'></input></div>"
-						).on('click',
-							function() {
-								location.reload();
-							}
-						);
-
-						g_event_process = false;
-					}
-				});
-			}, AJAX_REQUEST_INTERVAL
-		);
-	}
+		button.on('click', function(event) {
+			event.preventDefault(); event.stopPropagation();
+			enqueueBeyondDismiss({key:'domestic:' + villageId,kind:'domestic',villageId:villageId,cardId:cardId}, getBeyondDomesticDismissControls(villageId));
+		});
+	});
 }
+
 
 function addReturnDeckCard() {
 	if (q$("#cardListDeck").length === 0) {
