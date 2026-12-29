@@ -3,18 +3,21 @@
 // @namespace   bro3_beyond_lite
 // @include		https://*.3gokushi.jp/*
 // @include		http://*.3gokushi.jp/*
-// @description ブラウザ三国志のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261226-v1.1.9
-// @version     261226-v1.1.9
+// @include		https://*.mbga-platform.jp/*
+// @include		http://*.mbga-platform.jp/*
+// @description ブラウザ三国志（公式・Y鯖共用）のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261230-v1.1.13
+// @version     261230-v1.1.13
 // @updateURL   none
 // @downloadURL none
 
+// @grant	unsafeWindow
 // @grant	GM_addStyle
 // @grant	GM_getValue
 // @grant	GM_setValue
 // @grant	GM_getResourceText
 // @require	https://code.jquery.com/jquery-2.1.4.min.js
 // @require	https://code.jquery.com/ui/1.11.4/jquery-ui.min.js
-// @resource	jqueryui_css	http://ajax.googleapis.com/ajax/libs/jqueryui/1.11.4/themes/smoothness/jquery-ui.css
+// @resource	jqueryui_css	https://ajax.googleapis.com/ajax/libs/jqueryui/1.11.4/themes/smoothness/jquery-ui.css
 
 // ==/UserScript==
 
@@ -22,15 +25,215 @@
 // ブラウザ三国志beyondリメイク by Craford 氏 with RAPT
 // 原版の著作権・ライセンスを変更するものではありません。
 
-// 最終更新: 261226-v1.1.9
-// 援軍撤退ボタンの未表示を修正。すべて表示の村リンクと、通常表示の援軍中[座標]を正しく認識。
+// 最終更新: 261230-v1.1.13
+// 公式・Y鯖共用化。公式v1.1.12の表示修正とY鯖の起動・通信・遷移対応を統合。既存機能・設定を維持。
 
+(function () {
+    var hostWindow = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
+    var isYahooHost = /\.mbga-platform\.jp$/i.test(location.hostname);
+    var startedDocuments = new WeakSet();
+    var scriptJQuery = jQuery;
+    var pageLifecycles = new Set();
+
+    // Y鯖のsrcdocには自動注入されない場合があるため、外枠から本体を監視する。
+    function installYahooDocument(gameWindow, gameDocument) {
+        if (!gameDocument || !gameDocument.getElementById('container') ||
+            gameDocument.readyState === 'loading' || startedDocuments.has(gameDocument)) return;
+        var gameJQuery = gameWindow.j11$;
+        if (!gameJQuery || !gameJQuery.fn || !gameJQuery.fn.dialog ||
+            typeof gameWindow.getLocation !== 'function' ||
+            typeof gameWindow.loadPage !== 'function' ||
+            typeof gameWindow.reloadPage !== 'function') return;
+        var gameURL = new URL(gameWindow.getLocation().href);
+        if (!/^[^.]+\.3gokushi\.jp$/i.test(gameURL.hostname)) return;
+        var marker = 'data-beyond-lite-y-started';
+        if (gameDocument.documentElement.hasAttribute(marker)) return;
+        startedDocuments.add(gameDocument);
+        gameDocument.documentElement.setAttribute(marker, '261230-v1.1.13');
+
+        var active = true;
+        var timers = new Set();
+        var requests = new Set();
+        function stillActive() {
+            return active && gameWindow.document === gameDocument && gameDocument.defaultView &&
+                (!gameWindow.frameElement || gameWindow.frameElement.isConnected);
+        }
+        function timer(repeat, callback, delay) {
+            var args = Array.prototype.slice.call(arguments, 3);
+            var id = window[repeat ? 'setInterval' : 'setTimeout'](function () {
+                if (!repeat) timers.delete(id);
+                if (stillActive()) callback.apply(gameWindow, args);
+                else stop();
+            }, delay);
+            timers.add(id);
+            return id;
+        }
+        function clearTimer(id) {
+            window.clearTimeout(id); window.clearInterval(id); timers.delete(id);
+        }
+        function stop() {
+            if (!active) return;
+            active = false;
+            timers.forEach(clearTimer);
+            Array.from(requests).forEach(function (request) { request.abort(); });
+            pageLifecycles.delete(lifecycle);
+        }
+        var lifecycle = {isActive: stillActive, stop: stop};
+        pageLifecycles.add(lifecycle);
+        gameWindow.addEventListener('pagehide', stop, {once: true});
+
+        // ゲーム本体のjQueryを使う。ゲーム側のグローバルやajaxは上書きしない。
+        function scopedJQuery(selector, context) {
+            return gameJQuery(selector, context);
+        }
+        Object.keys(gameJQuery).forEach(function (key) { scopedJQuery[key] = gameJQuery[key]; });
+        scopedJQuery.fn = gameJQuery.fn;
+        scopedJQuery.ajax = function (url, options) {
+            var config = typeof url === 'string' ? Object.assign({}, options, {url: url}) : Object.assign({}, url);
+            var deferred = gameJQuery.Deferred();
+            var request = deferred.promise();
+            var context = config.context || config;
+            var completed = false;
+            var timeoutTimer;
+            var nativeRequest;
+            request.status = 0;
+            request.readyState = 0;
+
+            function notify(callback, args) {
+                if (Array.isArray(callback)) callback.forEach(function (item) { notify(item, args); });
+                else if (typeof callback === 'function') callback.apply(context, args);
+            }
+            function settle(success, data, status, error) {
+                if (completed) return;
+                completed = true;
+                clearTimer(timeoutTimer);
+                requests.delete(request);
+                request.readyState = success ? 4 : 0;
+                request.statusText = status;
+                if (typeof data === 'string') request.responseText = data;
+                var args = success ? [data, status, request] : [request, status, error];
+                try {
+                    notify(success ? config.success : config.error, args);
+                } finally {
+                    try {
+                        if (success) deferred.resolveWith(context, args);
+                        else deferred.rejectWith(context, args);
+                    } finally {
+                        notify(config.complete, [request, status]);
+                    }
+                }
+            }
+            request.abort = function () {
+                settle(false, null, 'abort', '画面移動または中止');
+                return request;
+            };
+            if (!stillActive()) return request.abort();
+            requests.add(request);
+            if (config.beforeSend && config.beforeSend.call(context, request, config) === false) {
+                return request.abort();
+            }
+            if (completed) return request;
+            var transport = Object.assign({}, config);
+            delete transport.beforeSend;
+            delete transport.complete;
+            // gadgets.ioはHTML型を持たないため、応答HTMLはTEXTで取得して既存処理に渡す。
+            if (!transport.dataType || transport.dataType.toLowerCase() === 'html') transport.dataType = 'text';
+            if (transport.data && typeof transport.data === 'object') {
+                transport.data = gameJQuery.extend(true, {}, transport.data);
+            }
+            transport.success = function (data) {
+                if (!stillActive()) { request.abort(); return; }
+                settle(true, data, 'success');
+            };
+            transport.error = function (xhr, status, error) {
+                if (xhr && typeof xhr.status === 'number') request.status = xhr.status;
+                settle(false, null, status || 'error', error);
+            };
+            try {
+                transport.url = new URL(config.url, gameWindow.getLocation().href).href;
+                if (Number(config.timeout) > 0) {
+                    timeoutTimer = window.setTimeout(function () {
+                        if (!stillActive()) request.abort();
+                        else settle(false, null, 'timeout', '通信の応答待ち時間を超えました');
+                    }, Number(config.timeout));
+                    timers.add(timeoutTimer);
+                }
+                request.readyState = 1;
+                nativeRequest = gameJQuery.ajax(transport);
+                if (nativeRequest && typeof nativeRequest.fail === 'function') {
+                    nativeRequest.fail(transport.error);
+                }
+            } catch (error) {
+                settle(false, null, 'error', error);
+            }
+            return request;
+        };
+        var gameLocation = {};
+        ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'].forEach(function (key) {
+            Object.defineProperty(gameLocation, key, {
+                get: function () { return gameWindow.getLocation()[key]; },
+                set: function (value) {
+                    var target = new URL(gameWindow.getLocation().href);
+                    if (key === "href") target = new URL(value, target.href);
+                    else target[key] = value;
+                    gameWindow.loadPage(target.href);
+                }
+            });
+        });
+        gameLocation.reload = function () { gameWindow.reloadPage(); };
+        gameLocation.assign = function (url) { gameWindow.loadPage(new URL(url, gameWindow.getLocation().href).href); };
+        gameLocation.replace = function (url) { gameWindow.replacePage(new URL(url, gameWindow.getLocation().href).href); };
+        var styleForGame = function (css) {
+            var style = gameDocument.createElement('style');
+            style.textContent = css;
+            gameDocument.head.appendChild(style);
+            return style;
+        };
+        try {
+            runBeyond(gameWindow, gameDocument, gameLocation, styleForGame,
+                scriptJQuery, scriptJQuery, scopedJQuery,
+                timer.bind(null, true), timer.bind(null, false), clearTimer, clearTimer);
+            console.info('[beyond Lite Y] 起動: ' + gameURL.pathname + ' 261230-v1.1.13');
+        } catch (error) {
+            stop();
+            gameDocument.documentElement.setAttribute('data-beyond-lite-y-error', error.message);
+            console.error('[beyond Lite Y] 初期化失敗', error);
+        }
+    }
+    function checkYahooFrame() {
+        Array.from(pageLifecycles).forEach(function (lifecycle) {
+            if (!lifecycle.isActive()) lifecycle.stop();
+        });
+        try {
+            var frame = document.getElementById('mainframe');
+            if (frame) installYahooDocument(frame.contentWindow, frame.contentDocument);
+            else if (document.getElementById('container')) installYahooDocument(hostWindow, document);
+        } catch (error) {
+            console.warn('[beyond Lite Y] フレーム確認失敗: ' + error.message);
+        }
+    }
+    if (isYahooHost) {
+        checkYahooFrame();
+        window.setInterval(checkYahooFrame, 500);
+    } else if (document.getElementById('container')) {
+        runBeyond(window, document, location, GM_addStyle, scriptJQuery, scriptJQuery, null,
+            window.setInterval.bind(window), window.setTimeout.bind(window),
+            window.clearInterval.bind(window), window.clearTimeout.bind(window));
+    }
+
+    function runBeyond(window, document, location, GM_addStyle, jQuery, $, yahooJQuery,
+        setInterval, setTimeout, clearInterval, clearTimeout) {
+    var q$;
 if (location.hostname.indexOf("info.3gokushi.jp") >= 0) {
 	return;
 }
 
+if (!document.getElementById("container")) { return; }
+
 var ua = window.navigator.userAgent;
-if (ua.indexOf("Firefox") > 0 && GM_info.version >= 4) {
+if (yahooJQuery) {
+	q$ = yahooJQuery;
+} else if (ua.indexOf("Firefox") > 0 && GM_info.version >= 4) {
 	function initGMWrapper() {
 		if ((typeof GM_getValue == 'undefined') || (GM_getValue('a', 'b') == undefined)) {
 			GM_addStyle = function (css) {
@@ -98,7 +301,9 @@ if (ua.indexOf("Firefox") > 0 && GM_info.version >= 4) {
 var SERVER_SCHEME = location.protocol + "//";
 var BASE_URL = SERVER_SCHEME + location.hostname;
 var SERVER_NAME = location.hostname.match(/^(.*)\.3gokushi/)[1];
-var RESOURCE_BASE_PATH = q$("head link[rel=icon]").attr("href").replace("favicon.ico", "");
+var beyondIconHref = q$('head link[rel="icon"], head link[rel="shortcut icon"]').first().attr("href");
+if (!beyondIconHref) { console.error("[beyond Lite Y] ゲーム画像の基準URLを取得できません。"); return; }
+var RESOURCE_BASE_PATH = new URL(beyondIconHref, document.baseURI).href.replace(/favicon\.ico(?:[?#].*)?$/, "");
 var IMG_SRC_BASE_PATH = RESOURCE_BASE_PATH + "img/";
 var SORT_UP_ICON = IMG_SRC_BASE_PATH + "trade/icon_up.gif";
 var SORT_DOWN_ICON = IMG_SRC_BASE_PATH + "trade/icon_down.gif";
@@ -455,6 +660,44 @@ function addGlobalStyles() {
 		} \
 	";
 
+
+	// 本家1.09.56の幅制限を、ライト専用の操作欄に限定して適用する。
+	css += `
+		/* 操作欄を追加した小カードだけを対象に、カード高の微差による回り込みを防ぐ。 */
+		#cardFileList:has(> .cardStatusDetail > .beyond-deck-actions) {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: flex-start;
+		}
+		#cardFileList:has(> .cardStatusDetail > .beyond-deck-actions) > .cardStatusDetail {
+			flex: 0 0 auto;
+		}
+		#cardFileList:has(> .cardStatusDetail > .beyond-deck-actions)::after {
+			display: none;
+		}
+
+		#cardFileList .beyond-deck-actions {
+			display: flex;
+			align-items: center;
+			gap: 2px;
+			max-width: 100%;
+			box-sizing: border-box;
+		}
+		#cardFileList .beyond-deck-actions > input.beyond-deck-action {
+			flex: 0 0 auto;
+		}
+		#cardFileList .beyond-deck-actions > .beyond-deck-village {
+			flex: 1 1 0;
+			min-width: 0;
+		}
+		#cardFileList .beyond-deck-actions > .beyond-deck-village > select {
+			width: 100%;
+			max-width: 100%;
+			box-sizing: border-box;
+			text-overflow: ellipsis;
+		}
+	`;
+
 	// タッチ端末の追加操作欄だけを拡大し、カードや画面全体の幅は変えない。
 	css += `
 		@media (any-pointer: coarse) {
@@ -489,6 +732,50 @@ function addGlobalStyles() {
 				max-width: 100%;
 				box-sizing: border-box;
 			}
+			#cardFileList .beyond-deck-actions > .beyond-deck-village > select,
+			#cardFileList .otherDetail .label-name select.changelabelbox {
+				height: 36px !important;
+				min-height: 36px;
+				box-sizing: border-box;
+				font-size: 12px !important;
+				padding: 2px 0 !important;
+				touch-action: manipulation;
+			}
+			#cardFileList .cardStatusDetail > .otherDetail {
+				height: auto !important;
+				min-height: 36px;
+			}
+			#cardFileList .otherDetail .label-name {
+				display: flex;
+				align-items: center;
+				height: auto !important;
+				min-height: 36px;
+				max-width: 100%;
+				box-sizing: border-box;
+			}
+			#cardFileList .otherDetail .label-name > dt {
+				flex: 0 0 auto;
+			}
+			#cardFileList .otherDetail .label-name > dd {
+				display: flex;
+				align-items: center;
+				gap: 2px;
+				flex: 1 1 0;
+				min-width: 0;
+				height: auto !important;
+				margin-left: 0;
+			}
+			#cardFileList .otherDetail .label-name select.changelabelbox {
+				flex: 1 1 0;
+				width: 0;
+				min-width: 0;
+				max-width: 100%;
+			}
+			#cardFileList .otherDetail .label-name > dd > .kaifuku_wrap,
+			#cardFileList .otherDetail .label-name > dd > img {
+				flex-shrink: 0;
+			}
+
 		}
 	`;
 
@@ -535,7 +822,19 @@ function addGlobalStyles() {
 })();
 
 function profileControl() {
-	if (q$(location).attr('search').length > 0) {
+	var profileSearch = q$(location).attr('search');
+	if (yahooJQuery) {
+		// Y鯖では自分のプロフィールにも認証用パラメーターが付く。
+		// 君主IDなど画面を指定するパラメーターは残し、従来の表示対象を維持する。
+		var profileParams = new URLSearchParams(profileSearch);
+		Array.from(profileParams.keys()).forEach(function (key) {
+			if (key === '__no_use_cookie' || /^(?:oauth|xoauth|opensocial)_/.test(key)) {
+				profileParams.delete(key);
+			}
+		});
+		profileSearch = profileParams.toString();
+	}
+	if (profileSearch.length > 0) {
 		return;
 	}
 
@@ -847,7 +1146,7 @@ function profileControl() {
 		q$("#search_resource_tabs div label").css({'font-size':'12px', 'margin-left':'4px', 'vertical-align':'0.2em'});
 		q$("div[id*='tab-search-'] div").css({'padding':'2px'});
 
-		q$("#search_resource_tabs").tabs();
+		initializeBeyondTabs("#search_resource_tabs");
 
 		var stop = false;
 		var wait = false;
@@ -3425,18 +3724,10 @@ function createPagerPulldown() {
 				}
 
 				var page = q$("option:selected", this).val();
-				var redirect_url = "";
-				if (default_params.indexOf("&p=") < 0 || default_params.indexOf("?p=") < 0) {
-					redirect_url = default_params.replace(/p=\d+/, "p=" + page);
-					redirect_url = redirect_url.replace(/&l=0/, "");
-				} else {
-					if (default_params.indexOf("?") < 0) {
-						redirect_url = default_params.replace(/\.php/, ".php?p=" + page);
-					} else {
-						redirect_url = default_params.replace(/\?/, "?p=" + page);
-					}
-				}
-				location.href = location.pathname + redirect_url;
+				var pageURL = new URL(default_params, BASE_URL + location.pathname);
+				pageURL.searchParams.set('p', page);
+				if (pageURL.searchParams.get('l') === '0') pageURL.searchParams.delete('l');
+				location.href = pageURL.href;
 			}
 		);
 	}
@@ -4331,7 +4622,7 @@ function execTradePart() {
 		q$("#filtering input[id*='change_rarity_']").on('click',
 			function() {
 				var t = q$("#t option:selected").val();
-				var k = q$("#k").val();
+				var k = encodeURIComponent(q$("#k").val());
 				var r = "r_" + q$(this).attr('id').replace(/change_rarity_/, "");
 				var url = "";
 				if (r != 'r_all') {
@@ -5509,6 +5800,25 @@ function execTradeCardPart() {
 	}
 }
 
+// srcdocのlocationとbaseの相違で、内部タブが外部ページとして読み込まれるのを防ぐ。
+function initializeBeyondTabs(selector) {
+	if (!yahooJQuery) {
+		return q$(selector).tabs();
+	}
+	if (!q$.beyond || !q$.beyond.beyondLocalTabs) {
+		q$.widget('beyond.beyondLocalTabs', q$.ui.tabs, {
+			_isLocal: function (anchor) {
+				var href = anchor.getAttribute('href') || '';
+				var root = this.element[0];
+				var panel = href.charAt(0) === '#' ? root.ownerDocument.getElementById(href.slice(1)) : null;
+				if (panel && root.contains(panel)) return true;
+				return this._super(anchor);
+			}
+		});
+	}
+	return q$(selector).beyondLocalTabs();
+}
+
 function draw_setting_window(append_target) {
 	append_target.append(" \
 		<div id='beyond_setting_view' class='roundbox' style='display: none;'> \
@@ -5792,7 +6102,7 @@ function draw_setting_window(append_target) {
 	q$("#beyond_tabs div label").css({'font-size':'12px', 'margin-left':'4px', 'vertical-align':'0.2em'});
 	q$("div[id*='tab-'] div").css({'padding':'1px'});
 
-	q$("#beyond_tabs").tabs();
+	initializeBeyondTabs("#beyond_tabs");
 
 	for (var key in g_beyond_options) {
 		if (q$("#" + key).length > 0) {
@@ -7517,25 +7827,32 @@ function addSkillViewOnSmallCardDeck(is_draw_passive, is_draw_use_link, is_draw_
 
 			if (g_history_mode == false && is_easy_deck_set == true) {
 				var el = cards.eq(i).children("div[class='otherDetail clearfix']");
+				// 操作欄を入れる前のカード幅を使い、長いoptionで横幅が広がるのを防ぐ。
+				var cardWidth = el.closest('.cardStatusDetail').width();
+				var actionRowStyle = isFinite(cardWidth) && cardWidth > 0
+					? " style='width:" + cardWidth + "px;max-width:100%;'" : '';
+				var selectsHTML = selects.clone().css({
+					width:'100%', 'max-width':'100%', 'box-sizing':'border-box', 'text-overflow':'ellipsis'
+				}).prop('outerHTML');
 				if (is_active == true) {
 					el.before(
-						"<div class='beyond-deck-actions'>" +
+						"<div class='beyond-deck-actions'" + actionRowStyle + ">" +
 							"<input type='button' class='beyond-deck-action' id='deck_domestic_" + i + "' style='font-size: 10px;' value='内政'></input>" +
 							"<input type='button' class='beyond-deck-action' id='deck_set_" + i + "' style='font-size: 10px;' value='配置'></input>" +
 							"<input type='button' class='beyond-deck-action' id='deck_defense_" + i + "' style='font-size: 10px;' value='警護'></input>" +
 							"<span class='beyond-deck-village' style='margin-left: 1px; font-size: 12px;'>" +
-								selects.prop('outerHTML') +
+								selectsHTML +
 							"</span>" +
 						"</div>"
 					);
 				} else {
 					el.before(
-						"<div class='beyond-deck-actions'>" +
+						"<div class='beyond-deck-actions'" + actionRowStyle + ">" +
 							"<input type='button' class='beyond-deck-action' style='font-size: 10px;' value='内政' disabled></input>" +
 							"<input type='button' class='beyond-deck-action' style='font-size: 10px;' value='配置' disabled></input>" +
 							"<input type='button' class='beyond-deck-action' style='font-size: 10px;' value='警護' disabled></input>" +
 							"<span class='beyond-deck-village' style='margin-left: 1px; font-size: 12px;'>" +
-								selects.prop('outerHTML') +
+								selectsHTML +
 							"</span>" +
 						"</div>"
 					);
@@ -9270,3 +9587,5 @@ function getCookie(name) {
 	}
 	return null;
 }
+    }
+})();
