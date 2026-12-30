@@ -5,8 +5,8 @@
 // @include		http://*.3gokushi.jp/*
 // @include		https://*.mbga-platform.jp/*
 // @include		http://*.mbga-platform.jp/*
-// @description ブラウザ三国志（公式・Y鯖共用）のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261230-v1.1.13
-// @version     261230-v1.1.13
+// @description ブラウザ三国志（公式・Y鯖共用）のデッキ操作・内政官ワンクリック解除を補助（軽量版・スマホ対応）｜261230-v1.1.14
+// @version     261230-v1.1.14
 // @updateURL   none
 // @downloadURL none
 
@@ -25,8 +25,8 @@
 // ブラウザ三国志beyondリメイク by Craford 氏 with RAPT
 // 原版の著作権・ライセンスを変更するものではありません。
 
-// 最終更新: 261230-v1.1.13
-// 公式・Y鯖共用化。公式v1.1.12の表示修正とY鯖の起動・通信・遷移対応を統合。既存機能・設定を維持。
+// 最終更新: 261230-v1.1.14
+// すべて表示の戻すボタンを公式リンクと同じ行内配置へ修正。出兵中カードとの高さ差による段ずれを防止。
 
 (function () {
     var hostWindow = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
@@ -49,7 +49,7 @@
         var marker = 'data-beyond-lite-y-started';
         if (gameDocument.documentElement.hasAttribute(marker)) return;
         startedDocuments.add(gameDocument);
-        gameDocument.documentElement.setAttribute(marker, '261230-v1.1.13');
+        gameDocument.documentElement.setAttribute(marker, '261230-v1.1.14');
 
         var active = true;
         var timers = new Set();
@@ -193,7 +193,7 @@
             runBeyond(gameWindow, gameDocument, gameLocation, styleForGame,
                 scriptJQuery, scriptJQuery, scopedJQuery,
                 timer.bind(null, true), timer.bind(null, false), clearTimer, clearTimer);
-            console.info('[beyond Lite Y] 起動: ' + gameURL.pathname + ' 261230-v1.1.13');
+            console.info('[beyond Lite Y] 起動: ' + gameURL.pathname + ' 261230-v1.1.14');
         } catch (error) {
             stop();
             gameDocument.documentElement.setAttribute('data-beyond-lite-y-error', error.message);
@@ -7339,7 +7339,7 @@ function addDropAllViewDeckCard() {
 		var cardId = q$('input.deck-operation-checkbox', card).first().val();
 		var match = (control.attr('onclick') || '').match(/operationExecution\('[^']*',\s*(\d+),\s*'unset'/);
 		if (!link.length || !/^\d+$/.test(cardId || '') || !match || match[1] !== cardId) { return; }
-		var button = q$("<span class='pointer beyond-all-deck-drop' style='display:inline-block;vertical-align:middle;'></span>");
+		var button = q$("<span class='pointer beyond-all-deck-drop' style='display:inline;vertical-align:baseline;'></span>");
 		button.append(control.clone().removeAttr('onclick'));
 		link.replaceWith(button);
 		button.on('click', function(event) {
